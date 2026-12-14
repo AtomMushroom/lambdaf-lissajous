@@ -1,10 +1,130 @@
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
-from matplotlib.widgets import Slider, Button
+from matplotlib.widgets import Button
+from matplotlib.patches import Rectangle
+from matplotlib.transforms import Bbox, IdentityTransform
 import sounddevice as sd
 import tkinter as tk
 from tkinter import simpledialog
+
+
+class FastSlider:
+    """Слайдер с blit-перерисовкой.
+
+    При движении ползунка перерисовывается только его горизонтальная
+    полоска (вся ширина фигуры на высоте осей слайдера), а не весь холст.
+    Интерфейс совместим с matplotlib.widgets.Slider в объёме,
+    используемом программой.
+    """
+
+    def __init__(self, ax, label, valmin, valmax, valinit=0.0):
+        self.ax = ax
+        self.valmin = float(valmin)
+        self.valmax = float(valmax)
+        self.val = float(min(max(valinit, self.valmin), self.valmax))
+        self.eventson = True
+        self.active = True
+        self._callbacks = []
+        self._dragging = False
+        self._ready = False
+
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        ax.set_axis_off()
+        ax.patch.set_visible(False)
+
+        self._track = ax.plot([0, 1], [0.5, 0.5], color='0.7', lw=2,
+                              solid_capstyle='round')[0]
+        self._fill = ax.plot([], [], color='steelblue', lw=2,
+                             solid_capstyle='round')[0]
+        self._handle = ax.plot([], [], marker='o', markersize=9,
+                               color='steelblue', markeredgecolor='white',
+                               markeredgewidth=1, linestyle='none',
+                               clip_on=False)[0]
+        self.label = ax.text(-0.02, 0.5, label, transform=ax.transAxes,
+                             ha='right', va='center', clip_on=False)
+        self.valtext = ax.text(1.02, 0.5, '', transform=ax.transAxes,
+                               ha='left', va='center', clip_on=False)
+
+        fig = ax.figure
+        fig.canvas.mpl_connect('button_press_event', self._on_press)
+        fig.canvas.mpl_connect('motion_notify_event', self._on_move)
+        fig.canvas.mpl_connect('button_release_event', self._on_release)
+        fig.canvas.mpl_connect('draw_event', self._on_draw)
+
+        self._update_artists()
+
+    # --- API, совместимый с matplotlib.widgets.Slider ---
+    def on_changed(self, func):
+        self._callbacks.append(func)
+        return func
+
+    def set_label(self, text):
+        if self.label.get_text() != text:
+            self.label.set_text(text)
+            self._blit_redraw()
+
+    def set_val(self, val):
+        val = min(max(float(val), self.valmin), self.valmax)
+        if val == self.val:
+            return
+        self.val = val
+        self._update_artists()
+        self._blit_redraw()
+        if self.eventson:
+            for func in self._callbacks:
+                func(val)
+
+    def _update_artists(self):
+        frac = (self.val - self.valmin) / (self.valmax - self.valmin)
+        frac = min(max(frac, 0.0), 1.0)
+        self._fill.set_data([0.0, frac], [0.5, 0.5])
+        self._handle.set_data([frac], [0.5])
+        self.valtext.set_text(f'{self.val:.2f}')
+
+    def _on_draw(self, event):
+        self._ready = True
+
+    def _value_from_x(self, x):
+        xdata = self.ax.transData.inverted().transform((x, 0))[0]
+        frac = min(max(xdata, 0.0), 1.0)
+        return self.valmin + frac * (self.valmax - self.valmin)
+
+    def _on_press(self, event):
+        if not self.active or event.inaxes is not self.ax:
+            return
+        self._dragging = True
+        self.set_val(self._value_from_x(event.x))
+
+    def _on_move(self, event):
+        if self._dragging and self.active:
+            self.set_val(self._value_from_x(event.x))
+
+    def _on_release(self, event):
+        self._dragging = False
+
+    def _blit_redraw(self):
+        if not self._ready:
+            return
+        fig = self.ax.figure
+        canvas = fig.canvas
+        renderer = canvas.get_renderer()
+        bbox = self.ax.bbox
+        x0, y0, x1, y1 = 0, bbox.y0, fig.bbox.x1, bbox.y1
+        region = Bbox.from_extents(x0, y0, x1, y1)
+
+        # Полоска у слайдеров всегда лежит на однотонном фоне фигуры,
+        # поэтому её можно просто залить цветом фона.
+        erase = Rectangle((x0, y0), x1 - x0, y1 - y0,
+                          transform=IdentityTransform(),
+                          facecolor=fig.get_facecolor(),
+                          edgecolor='none', antialiased=False)
+        erase.draw(renderer)
+        for artist in (self._track, self._fill, self._handle,
+                       self.label, self.valtext):
+            self.ax.draw_artist(artist)
+        canvas.blit(region)
 
 # Параметры по умолчанию
 params = {
@@ -69,11 +189,11 @@ slider_axes = {
 }
 
 sliders = {
-    'A': Slider(slider_axes['A'], 'Громкость X', 0.0, 1.0, valinit=params['A']),
-    'B': Slider(slider_axes['B'], 'Громкость Y', 0.0, 1.0, valinit=params['B']),
-    'a': Slider(slider_axes['a'], 'Частота X (Гц)', 100, 1000, valinit=params['a']),
-    'b': Slider(slider_axes['b'], 'Частота Y (Гц)', 100, 1000, valinit=params['b']),
-    'delta': Slider(slider_axes['delta'], 'Смещение δ', 0, 2*np.pi, valinit=params['delta'])
+    'A': FastSlider(slider_axes['A'], 'Громкость X', 0.0, 1.0, valinit=params['A']),
+    'B': FastSlider(slider_axes['B'], 'Громкость Y', 0.0, 1.0, valinit=params['B']),
+    'a': FastSlider(slider_axes['a'], 'Частота X (Гц)', 100, 1000, valinit=params['a']),
+    'b': FastSlider(slider_axes['b'], 'Частота Y (Гц)', 100, 1000, valinit=params['b']),
+    'delta': FastSlider(slider_axes['delta'], 'Смещение δ', 0, 2*np.pi, valinit=params['delta'])
 }
 
 def update_params(val):
@@ -325,6 +445,12 @@ def on_motion(event):
 def on_key_press(event):
     global current_input
     
+    # Клавиши закрытия окна ('q', 'ctrl+w', ...): сначала гасим таймер
+    # анимации, иначе он может сработать уже после уничтожения фигуры.
+    if event.key in plt.rcParams['keymap.quit']:
+        stop_animation()
+        return
+    
     if interface_locked or current_active_slider is None:
         return
     
@@ -393,11 +519,10 @@ def update_slider_labels():
     for name, slider in sliders.items():
         if slider is current_active_slider and current_input:
             # Временное отображение вводимого значения
-            slider.label.set_text(f"{params_descriptions[name]}: {current_input}")
+            slider.set_label(f"{params_descriptions[name]}: {current_input}")
         else:
             # Только название: значение слайдер показывает сам (valtext)
-            slider.label.set_text(params_descriptions[name])
-    fig.canvas.draw_idle()
+            slider.set_label(params_descriptions[name])
 
 # Подключаем обработчики
 fig.canvas.mpl_connect('key_press_event', on_key_press)
@@ -449,10 +574,39 @@ def animate(i):
 ani = FuncAnimation(fig, animate, frames=FRAMES, init_func=init,
                     interval=20, blit=True)
 
+def stop_animation():
+    try:
+        ani._stop()
+    except Exception:
+        pass
+
 def on_close(event):
     global audio_active
     audio_active = False
+    stop_animation()
     stop_audio_stream()
 
+def close_app(event=None):
+    # Своё закрытие окна: сначала останавливаем анимацию, потом закрываем
+    # фигуру. В новых matplotlib при уничтожении менеджера фигура теряет
+    # GUI-canvas, и таймер blit-анимации может упасть с AttributeError.
+    global audio_active
+    stop_animation()
+    audio_active = False
+    stop_audio_stream()
+    plt.close(fig)
+
+_protocol_installed = False
+def _install_close_protocol(event=None):
+    global _protocol_installed
+    if _protocol_installed:
+        return
+    manager = fig.canvas.manager
+    window = getattr(manager, 'window', None)
+    if window is not None:
+        window.protocol('WM_DELETE_WINDOW', close_app)
+        _protocol_installed = True
+
 fig.canvas.mpl_connect('close_event', on_close)
+fig.canvas.mpl_connect('draw_event', _install_close_protocol)
 plt.show()
