@@ -4,6 +4,8 @@ from matplotlib.animation import FuncAnimation
 from matplotlib.widgets import Button
 from matplotlib.patches import Rectangle
 from matplotlib.transforms import Bbox, IdentityTransform
+from math import gcd
+from fractions import Fraction
 import sounddevice as sd
 import tkinter as tk
 from tkinter import simpledialog
@@ -530,9 +532,38 @@ fig.canvas.mpl_connect('motion_notify_event', on_motion)
 fig.canvas.mpl_connect('scroll_event', on_scroll)
 
 # Анимация
-T_ANIM = np.linspace(0, 2*np.pi, 1000)  # сетка по времени считается один раз
 FRAMES = 200                            # кадров в цикле (при interval=20 мс — 4 с)
 _last_time_text = None
+_curve_cache = {'key': None}
+
+def ratio_terms(a, b, max_terms=24):
+    """Приведённые целые числа циклов X и Y за один замкнутый период.
+
+    Слишком «дробные» соотношения (например, 999:1000) заменяются
+    ближайшим простым (1:1): иначе для замыкания пришлось бы рисовать
+    тысячи периодов — фигура становилась бы кашей и тормозила анимацию.
+    """
+    ia = max(1, int(round(a)))
+    ib = max(1, int(round(b)))
+    g = gcd(ia, ib)
+    nx, ny = ia // g, ib // g
+    if max(nx, ny) > max_terms:
+        fr = Fraction(nx, ny).limit_denominator(max_terms)
+        nx, ny = fr.numerator, fr.denominator
+    return nx, ny
+
+def curve_arrays(nx, ny):
+    """Сетка t и sin/cos для пары частот; пересчёт только при смене частот."""
+    n = int(min(20000, max(1000, 50 * max(nx, ny))))
+    key = (nx, ny, n)
+    c = _curve_cache
+    if c.get('key') != key:
+        t = np.linspace(0.0, 2*np.pi, n)
+        c.clear()
+        c.update(key=key, t=t,
+                 sx=np.sin(nx * t), cx=np.cos(nx * t),
+                 sy=np.sin(ny * t))
+    return c
 
 def init():
     line_lissajous.set_data([], [])
@@ -548,26 +579,32 @@ def init():
 
 def animate(i):
     global _last_time_text
-    current_t = 2*np.pi * i / FRAMES
+    # Рисуем приведённое соотношение частот: за один цикл t = 0..2π
+    # фигура проходит nx и ny полных периодов и замыкается точно.
+    nx, ny = ratio_terms(params['a'], params['b'])
+    c = curve_arrays(nx, ny)
+    A, B, delta = params['A'], params['B'], params['delta']
 
-    x = params['A'] * np.sin(params['a']/50 * T_ANIM + params['delta'])
-    y = params['B'] * np.sin(params['b']/50 * T_ANIM)
-    x_point = params['A'] * np.sin(params['a']/50 * current_t + params['delta'])
-    y_point = params['B'] * np.sin(params['b']/50 * current_t)
+    x = A * (c['sx'] * np.cos(delta) + c['cx'] * np.sin(delta))
+    y = B * c['sy']
+    current_t = 2*np.pi * i / FRAMES
+    x_point = A * np.sin(nx * current_t + delta)
+    y_point = B * np.sin(ny * current_t)
 
     if mode_lissajous:
         line_lissajous.set_data(x, y)
         point_lissajous.set_data([x_point], [y_point])
         text = (f'Частоты: {params["a"]:.1f} Гц (X) и {params["b"]:.1f} Гц (Y)\n'
-                f'Громкость: X={params["A"]:.1f}, Y={params["B"]:.1f}')
+                f'Громкость: X={params["A"]:.1f}, Y={params["B"]:.1f}\n'
+                f'Рисунок: {nx}:{ny}')
         if text != _last_time_text:
             time_text.set_text(text)
             _last_time_text = text
         return line_lissajous, point_lissajous, time_text
     else:
-        line_xt.set_data(T_ANIM, x)
+        line_xt.set_data(c['t'], x)
         point_xt.set_data([current_t], [x_point])
-        line_yt.set_data(T_ANIM, y)
+        line_yt.set_data(c['t'], y)
         point_yt.set_data([current_t], [y_point])
         return line_xt, point_xt, line_yt, point_yt
 
