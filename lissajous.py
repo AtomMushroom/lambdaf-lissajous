@@ -1,10 +1,136 @@
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
-from matplotlib.widgets import Slider, Button
+from matplotlib.widgets import Button
+from matplotlib.patches import Rectangle
+from matplotlib.transforms import Bbox, IdentityTransform
+from math import gcd
+from fractions import Fraction
 import sounddevice as sd
 import tkinter as tk
 from tkinter import simpledialog
+
+# Убираем нижнюю панель инструментов matplotlib (домой/назад/зум/сохранение).
+# Должно быть задано до создания фигуры.
+plt.rcParams['toolbar'] = 'none'
+
+
+class FastSlider:
+    """Слайдер с blit-перерисовкой.
+
+    При движении ползунка перерисовывается только его горизонтальная
+    полоска (вся ширина фигуры на высоте осей слайдера), а не весь холст.
+    Интерфейс совместим с matplotlib.widgets.Slider в объёме,
+    используемом программой.
+    """
+
+    def __init__(self, ax, label, valmin, valmax, valinit=0.0):
+        self.ax = ax
+        self.valmin = float(valmin)
+        self.valmax = float(valmax)
+        self.val = float(min(max(valinit, self.valmin), self.valmax))
+        self.eventson = True
+        self.active = True
+        self._callbacks = []
+        self._dragging = False
+        self._ready = False
+
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        ax.set_axis_off()
+        ax.patch.set_visible(False)
+
+        self._track = ax.plot([0, 1], [0.5, 0.5], color='0.7', lw=2,
+                              solid_capstyle='round')[0]
+        self._fill = ax.plot([], [], color='steelblue', lw=2,
+                             solid_capstyle='round')[0]
+        self._handle = ax.plot([], [], marker='o', markersize=9,
+                               color='steelblue', markeredgecolor='white',
+                               markeredgewidth=1, linestyle='none',
+                               clip_on=False)[0]
+        self.label = ax.text(-0.02, 0.5, label, transform=ax.transAxes,
+                             ha='right', va='center', clip_on=False)
+        self.valtext = ax.text(1.02, 0.5, '', transform=ax.transAxes,
+                               ha='left', va='center', clip_on=False)
+
+        fig = ax.figure
+        fig.canvas.mpl_connect('button_press_event', self._on_press)
+        fig.canvas.mpl_connect('motion_notify_event', self._on_move)
+        fig.canvas.mpl_connect('button_release_event', self._on_release)
+        fig.canvas.mpl_connect('draw_event', self._on_draw)
+
+        self._update_artists()
+
+    # --- API, совместимый с matplotlib.widgets.Slider ---
+    def on_changed(self, func):
+        self._callbacks.append(func)
+        return func
+
+    def set_label(self, text):
+        if self.label.get_text() != text:
+            self.label.set_text(text)
+            self._blit_redraw()
+
+    def set_val(self, val):
+        val = min(max(float(val), self.valmin), self.valmax)
+        if val == self.val:
+            return
+        self.val = val
+        self._update_artists()
+        self._blit_redraw()
+        if self.eventson:
+            for func in self._callbacks:
+                func(val)
+
+    def _update_artists(self):
+        frac = (self.val - self.valmin) / (self.valmax - self.valmin)
+        frac = min(max(frac, 0.0), 1.0)
+        self._fill.set_data([0.0, frac], [0.5, 0.5])
+        self._handle.set_data([frac], [0.5])
+        self.valtext.set_text(f'{self.val:.2f}')
+
+    def _on_draw(self, event):
+        self._ready = True
+
+    def _value_from_x(self, x):
+        xdata = self.ax.transData.inverted().transform((x, 0))[0]
+        frac = min(max(xdata, 0.0), 1.0)
+        return self.valmin + frac * (self.valmax - self.valmin)
+
+    def _on_press(self, event):
+        if not self.active or event.inaxes is not self.ax:
+            return
+        self._dragging = True
+        self.set_val(self._value_from_x(event.x))
+
+    def _on_move(self, event):
+        if self._dragging and self.active:
+            self.set_val(self._value_from_x(event.x))
+
+    def _on_release(self, event):
+        self._dragging = False
+
+    def _blit_redraw(self):
+        if not self._ready:
+            return
+        fig = self.ax.figure
+        canvas = fig.canvas
+        renderer = canvas.get_renderer()
+        bbox = self.ax.bbox
+        x0, y0, x1, y1 = 0, bbox.y0, fig.bbox.x1, bbox.y1
+        region = Bbox.from_extents(x0, y0, x1, y1)
+
+        # Полоска у слайдеров всегда лежит на однотонном фоне фигуры,
+        # поэтому её можно просто залить цветом фона.
+        erase = Rectangle((x0, y0), x1 - x0, y1 - y0,
+                          transform=IdentityTransform(),
+                          facecolor=fig.get_facecolor(),
+                          edgecolor='none', antialiased=False)
+        erase.draw(renderer)
+        for artist in (self._track, self._fill, self._handle,
+                       self.label, self.valtext):
+            self.ax.draw_artist(artist)
+        canvas.blit(region)
 
 # Параметры по умолчанию
 params = {
@@ -44,6 +170,8 @@ point_xt, = ax_xt.plot([], [], 'ro', markersize=6)
 ax_xt.set_title('Lambda F Лиссажу', pad=20)
 ax_xt.set_ylabel('x(t)')
 ax_xt.grid(True)
+ax_xt.set_xlim(0, 2*np.pi)
+ax_xt.set_ylim(-1.2, 1.2)
 ax_xt.set_visible(False)
 
 # График y(t)
@@ -53,6 +181,8 @@ point_yt, = ax_yt.plot([], [], 'ro', markersize=6)
 ax_yt.set_xlabel('t')
 ax_yt.set_ylabel('y(t)')
 ax_yt.grid(True)
+ax_yt.set_xlim(0, 2*np.pi)
+ax_yt.set_ylim(-1.2, 1.2)
 ax_yt.set_visible(False)
 
 # Слайдеры
@@ -65,11 +195,11 @@ slider_axes = {
 }
 
 sliders = {
-    'A': Slider(slider_axes['A'], 'Громкость X', 0.0, 1.0, valinit=params['A']),
-    'B': Slider(slider_axes['B'], 'Громкость Y', 0.0, 1.0, valinit=params['B']),
-    'a': Slider(slider_axes['a'], 'Частота X (Гц)', 100, 1000, valinit=params['a']),
-    'b': Slider(slider_axes['b'], 'Частота Y (Гц)', 100, 1000, valinit=params['b']),
-    'delta': Slider(slider_axes['delta'], 'Смещение δ', 0, 2*np.pi, valinit=params['delta'])
+    'A': FastSlider(slider_axes['A'], 'Громкость X', 0.0, 1.0, valinit=params['A']),
+    'B': FastSlider(slider_axes['B'], 'Громкость Y', 0.0, 1.0, valinit=params['B']),
+    'a': FastSlider(slider_axes['a'], 'Частота X (Гц)', 100, 1000, valinit=params['a']),
+    'b': FastSlider(slider_axes['b'], 'Частота Y (Гц)', 100, 1000, valinit=params['b']),
+    'delta': FastSlider(slider_axes['delta'], 'Смещение δ', 0, 2*np.pi, valinit=params['delta'])
 }
 
 def update_params(val):
@@ -97,7 +227,7 @@ def swap_audio_channels(event):
     else:
         swap_button.label.set_text('Каналы: L-R')
     
-    plt.draw()
+    fig.canvas.draw_idle()
 # Кнопка звука
 audio_ax = plt.axes([0.05, 0.01, 0.1, 0.04])
 audio_button = Button(audio_ax, 'Звук ВКЛ', color='lightgoldenrodyellow')
@@ -169,7 +299,13 @@ def toggle_mode(event):
         ax_xt.set_visible(True)
         ax_yt.set_visible(True)
 
-    plt.draw()
+    # Перерисовываем синхронно: области Лиссажу (0.45..0.90) и x(t)/y(t)
+    # пересекаются, поэтому анимации нужно заново снять фоновые копии
+    # новых осей, иначе старый blit-кэш рисует графики поверх чужих осей.
+    fig.canvas.draw()
+    cache = getattr(ani, '_blit_cache', None)
+    if cache is not None:
+        cache.clear()
 
 mode_button.on_clicked(toggle_mode)
 
@@ -321,6 +457,12 @@ def on_motion(event):
 def on_key_press(event):
     global current_input
     
+    # Клавиши закрытия окна ('q', 'ctrl+w', ...): сначала гасим таймер
+    # анимации, иначе он может сработать уже после уничтожения фигуры.
+    if event.key in plt.rcParams['keymap.quit']:
+        stop_animation()
+        return
+    
     if interface_locked or current_active_slider is None:
         return
     
@@ -342,13 +484,15 @@ def on_key_press(event):
     # Escape или Enter - сбрасываем ввод
     elif event.key in ['escape', 'enter']:
         current_input = ""
-        update_slider_labels()
     
     # Стрелки - стандартная обработка
     elif event.key in ['up', 'down', 'left', 'right']:
         on_key(event)  # Вызываем существующий обработчик стрелок
+        return              # слайдер сам перерисует своё значение
+    else:
+        return
     
-    # Обновляем текст на слайдере
+    # Менялась только подпись — перерисовка будет отложенной (draw_idle)
     update_slider_labels()
 
 def update_slider_from_input():
@@ -374,16 +518,6 @@ def update_slider_from_input():
     except ValueError:
         pass  # Игнорируем некорректный ввод
 
-def update_slider_labels():
-    for name, slider in sliders.items():
-        if slider == current_active_slider and current_input:
-            # Временное отображение вводимого значения
-            slider.label.set_text(f"{params_descriptions[name]}: {current_input}")
-        else:
-            # Стандартное отображение
-            slider.label.set_text(f"{params_descriptions[name]}: {slider.val:.2f}")
-    plt.draw()
-
 # Описания параметров для отображения
 params_descriptions = {
     'A': 'Громкость X',
@@ -393,12 +527,54 @@ params_descriptions = {
     'delta': 'Смещение δ'
 }
 
+def update_slider_labels():
+    for name, slider in sliders.items():
+        if slider is current_active_slider and current_input:
+            # Временное отображение вводимого значения
+            slider.set_label(f"{params_descriptions[name]}: {current_input}")
+        else:
+            # Только название: значение слайдер показывает сам (valtext)
+            slider.set_label(params_descriptions[name])
+
 # Подключаем обработчики
 fig.canvas.mpl_connect('key_press_event', on_key_press)
 fig.canvas.mpl_connect('motion_notify_event', on_motion)
 fig.canvas.mpl_connect('scroll_event', on_scroll)
 
 # Анимация
+FRAMES = 200                            # кадров в цикле (при interval=20 мс — 4 с)
+_last_time_text = None
+_curve_cache = {'key': None}
+
+def ratio_terms(a, b, max_terms=24):
+    """Приведённые целые числа циклов X и Y за один замкнутый период.
+
+    Слишком «дробные» соотношения (например, 999:1000) заменяются
+    ближайшим простым (1:1): иначе для замыкания пришлось бы рисовать
+    тысячи периодов — фигура становилась бы кашей и тормозила анимацию.
+    """
+    ia = max(1, int(round(a)))
+    ib = max(1, int(round(b)))
+    g = gcd(ia, ib)
+    nx, ny = ia // g, ib // g
+    if max(nx, ny) > max_terms:
+        fr = Fraction(nx, ny).limit_denominator(max_terms)
+        nx, ny = fr.numerator, fr.denominator
+    return nx, ny
+
+def curve_arrays(nx, ny):
+    """Сетка t и sin/cos для пары частот; пересчёт только при смене частот."""
+    n = int(min(20000, max(1000, 50 * max(nx, ny))))
+    key = (nx, ny, n)
+    c = _curve_cache
+    if c.get('key') != key:
+        t = np.linspace(0.0, 2*np.pi, n)
+        c.clear()
+        c.update(key=key, t=t,
+                 sx=np.sin(nx * t), cx=np.cos(nx * t),
+                 sy=np.sin(ny * t))
+    return c
+
 def init():
     line_lissajous.set_data([], [])
     point_lissajous.set_data([], [])
@@ -412,40 +588,72 @@ def init():
     return line_lissajous, point_lissajous, time_text, line_xt, point_xt, line_yt, point_yt
 
 def animate(i):
-    t = np.linspace(0, 2*np.pi, 1000)
-    current_t = 2*np.pi * i / 100
+    global _last_time_text
+    # Рисуем приведённое соотношение частот: за один цикл t = 0..2π
+    # фигура проходит nx и ny полных периодов и замыкается точно.
+    nx, ny = ratio_terms(params['a'], params['b'])
+    c = curve_arrays(nx, ny)
+    A, B, delta = params['A'], params['B'], params['delta']
 
-    x = params['A'] * np.sin(params['a']/50 * t + params['delta'])
-    y = params['B'] * np.sin(params['b']/50 * t)
-    x_point = params['A'] * np.sin(params['a']/50 * current_t + params['delta'])
-    y_point = params['B'] * np.sin(params['b']/50 * current_t)
+    x = A * (c['sx'] * np.cos(delta) + c['cx'] * np.sin(delta))
+    y = B * c['sy']
+    current_t = 2*np.pi * i / FRAMES
+    x_point = A * np.sin(nx * current_t + delta)
+    y_point = B * np.sin(ny * current_t)
 
     if mode_lissajous:
         line_lissajous.set_data(x, y)
-        point_lissajous.set_data(x_point, y_point)
-        time_text.set_text(f'Частоты: {params["a"]:.1f} Гц (X) и {params["b"]:.1f} Гц (Y)\n'
-                           f'Громкость: X={params["A"]:.1f}, Y={params["B"]:.1f}')
+        point_lissajous.set_data([x_point], [y_point])
+        text = (f'Частоты: {params["a"]:.1f} Гц (X) и {params["b"]:.1f} Гц (Y)\n'
+                f'Громкость: X={params["A"]:.1f}, Y={params["B"]:.1f}\n'
+                f'Рисунок: {nx}:{ny}')
+        if text != _last_time_text:
+            time_text.set_text(text)
+            _last_time_text = text
         return line_lissajous, point_lissajous, time_text
     else:
-        line_xt.set_data(t, x)
-        point_xt.set_data(current_t, x_point)
-        ax_xt.set_xlim(t[0], t[-1])
-        ax_xt.set_ylim(-1.2, 1.2)
-
-        line_yt.set_data(t, y)
-        point_yt.set_data(current_t, y_point)
-        ax_yt.set_xlim(t[0], t[-1])
-        ax_yt.set_ylim(-1.2, 1.2)
-
+        line_xt.set_data(c['t'], x)
+        point_xt.set_data([current_t], [x_point])
+        line_yt.set_data(c['t'], y)
+        point_yt.set_data([current_t], [y_point])
         return line_xt, point_xt, line_yt, point_yt
 
-ani = FuncAnimation(fig, animate, frames=100, init_func=init, interval=50, blit=True)
+ani = FuncAnimation(fig, animate, frames=FRAMES, init_func=init,
+                    interval=20, blit=True)
+
+def stop_animation():
+    try:
+        ani._stop()
+    except Exception:
+        pass
 
 def on_close(event):
     global audio_active
     audio_active = False
+    stop_animation()
     stop_audio_stream()
 
+def close_app(event=None):
+    # Своё закрытие окна: сначала останавливаем анимацию, потом закрываем
+    # фигуру. В новых matplotlib при уничтожении менеджера фигура теряет
+    # GUI-canvas, и таймер blit-анимации может упасть с AttributeError.
+    global audio_active
+    stop_animation()
+    audio_active = False
+    stop_audio_stream()
+    plt.close(fig)
+
+_protocol_installed = False
+def _install_close_protocol(event=None):
+    global _protocol_installed
+    if _protocol_installed:
+        return
+    manager = fig.canvas.manager
+    window = getattr(manager, 'window', None)
+    if window is not None:
+        window.protocol('WM_DELETE_WINDOW', close_app)
+        _protocol_installed = True
+
 fig.canvas.mpl_connect('close_event', on_close)
-plt.tight_layout()
+fig.canvas.mpl_connect('draw_event', _install_close_protocol)
 plt.show()
