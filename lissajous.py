@@ -44,6 +44,8 @@ point_xt, = ax_xt.plot([], [], 'ro', markersize=6)
 ax_xt.set_title('Lambda F Лиссажу', pad=20)
 ax_xt.set_ylabel('x(t)')
 ax_xt.grid(True)
+ax_xt.set_xlim(0, 2*np.pi)
+ax_xt.set_ylim(-1.2, 1.2)
 ax_xt.set_visible(False)
 
 # График y(t)
@@ -53,6 +55,8 @@ point_yt, = ax_yt.plot([], [], 'ro', markersize=6)
 ax_yt.set_xlabel('t')
 ax_yt.set_ylabel('y(t)')
 ax_yt.grid(True)
+ax_yt.set_xlim(0, 2*np.pi)
+ax_yt.set_ylim(-1.2, 1.2)
 ax_yt.set_visible(False)
 
 # Слайдеры
@@ -97,7 +101,7 @@ def swap_audio_channels(event):
     else:
         swap_button.label.set_text('Каналы: L-R')
     
-    plt.draw()
+    fig.canvas.draw_idle()
 # Кнопка звука
 audio_ax = plt.axes([0.05, 0.01, 0.1, 0.04])
 audio_button = Button(audio_ax, 'Звук ВКЛ', color='lightgoldenrodyellow')
@@ -169,7 +173,7 @@ def toggle_mode(event):
         ax_xt.set_visible(True)
         ax_yt.set_visible(True)
 
-    plt.draw()
+    fig.canvas.draw_idle()
 
 mode_button.on_clicked(toggle_mode)
 
@@ -342,13 +346,15 @@ def on_key_press(event):
     # Escape или Enter - сбрасываем ввод
     elif event.key in ['escape', 'enter']:
         current_input = ""
-        update_slider_labels()
     
     # Стрелки - стандартная обработка
     elif event.key in ['up', 'down', 'left', 'right']:
         on_key(event)  # Вызываем существующий обработчик стрелок
+        return              # слайдер сам перерисует своё значение
+    else:
+        return
     
-    # Обновляем текст на слайдере
+    # Менялась только подпись — перерисовка будет отложенной (draw_idle)
     update_slider_labels()
 
 def update_slider_from_input():
@@ -374,16 +380,6 @@ def update_slider_from_input():
     except ValueError:
         pass  # Игнорируем некорректный ввод
 
-def update_slider_labels():
-    for name, slider in sliders.items():
-        if slider == current_active_slider and current_input:
-            # Временное отображение вводимого значения
-            slider.label.set_text(f"{params_descriptions[name]}: {current_input}")
-        else:
-            # Стандартное отображение
-            slider.label.set_text(f"{params_descriptions[name]}: {slider.val:.2f}")
-    plt.draw()
-
 # Описания параметров для отображения
 params_descriptions = {
     'A': 'Громкость X',
@@ -393,12 +389,26 @@ params_descriptions = {
     'delta': 'Смещение δ'
 }
 
+def update_slider_labels():
+    for name, slider in sliders.items():
+        if slider is current_active_slider and current_input:
+            # Временное отображение вводимого значения
+            slider.label.set_text(f"{params_descriptions[name]}: {current_input}")
+        else:
+            # Только название: значение слайдер показывает сам (valtext)
+            slider.label.set_text(params_descriptions[name])
+    fig.canvas.draw_idle()
+
 # Подключаем обработчики
 fig.canvas.mpl_connect('key_press_event', on_key_press)
 fig.canvas.mpl_connect('motion_notify_event', on_motion)
 fig.canvas.mpl_connect('scroll_event', on_scroll)
 
 # Анимация
+T_ANIM = np.linspace(0, 2*np.pi, 1000)  # сетка по времени считается один раз
+FRAMES = 200                            # кадров в цикле (при interval=20 мс — 4 с)
+_last_time_text = None
+
 def init():
     line_lissajous.set_data([], [])
     point_lissajous.set_data([], [])
@@ -412,34 +422,32 @@ def init():
     return line_lissajous, point_lissajous, time_text, line_xt, point_xt, line_yt, point_yt
 
 def animate(i):
-    t = np.linspace(0, 2*np.pi, 1000)
-    current_t = 2*np.pi * i / 100
+    global _last_time_text
+    current_t = 2*np.pi * i / FRAMES
 
-    x = params['A'] * np.sin(params['a']/50 * t + params['delta'])
-    y = params['B'] * np.sin(params['b']/50 * t)
+    x = params['A'] * np.sin(params['a']/50 * T_ANIM + params['delta'])
+    y = params['B'] * np.sin(params['b']/50 * T_ANIM)
     x_point = params['A'] * np.sin(params['a']/50 * current_t + params['delta'])
     y_point = params['B'] * np.sin(params['b']/50 * current_t)
 
     if mode_lissajous:
         line_lissajous.set_data(x, y)
-        point_lissajous.set_data(x_point, y_point)
-        time_text.set_text(f'Частоты: {params["a"]:.1f} Гц (X) и {params["b"]:.1f} Гц (Y)\n'
-                           f'Громкость: X={params["A"]:.1f}, Y={params["B"]:.1f}')
+        point_lissajous.set_data([x_point], [y_point])
+        text = (f'Частоты: {params["a"]:.1f} Гц (X) и {params["b"]:.1f} Гц (Y)\n'
+                f'Громкость: X={params["A"]:.1f}, Y={params["B"]:.1f}')
+        if text != _last_time_text:
+            time_text.set_text(text)
+            _last_time_text = text
         return line_lissajous, point_lissajous, time_text
     else:
-        line_xt.set_data(t, x)
-        point_xt.set_data(current_t, x_point)
-        ax_xt.set_xlim(t[0], t[-1])
-        ax_xt.set_ylim(-1.2, 1.2)
-
-        line_yt.set_data(t, y)
-        point_yt.set_data(current_t, y_point)
-        ax_yt.set_xlim(t[0], t[-1])
-        ax_yt.set_ylim(-1.2, 1.2)
-
+        line_xt.set_data(T_ANIM, x)
+        point_xt.set_data([current_t], [x_point])
+        line_yt.set_data(T_ANIM, y)
+        point_yt.set_data([current_t], [y_point])
         return line_xt, point_xt, line_yt, point_yt
 
-ani = FuncAnimation(fig, animate, frames=100, init_func=init, interval=50, blit=True)
+ani = FuncAnimation(fig, animate, frames=FRAMES, init_func=init,
+                    interval=20, blit=True)
 
 def on_close(event):
     global audio_active
@@ -447,5 +455,4 @@ def on_close(event):
     stop_audio_stream()
 
 fig.canvas.mpl_connect('close_event', on_close)
-plt.tight_layout()
 plt.show()
