@@ -10,6 +10,10 @@ import sounddevice as sd
 import tkinter as tk
 from tkinter import simpledialog
 
+# Убираем нижнюю панель инструментов matplotlib (домой/назад/зум/сохранение).
+# Должно быть задано до создания фигуры.
+plt.rcParams['toolbar'] = 'none'
+
 
 class FastSlider:
     """Слайдер с blit-перерисовкой.
@@ -295,7 +299,13 @@ def toggle_mode(event):
         ax_xt.set_visible(True)
         ax_yt.set_visible(True)
 
-    fig.canvas.draw_idle()
+    # Перерисовываем синхронно: области Лиссажу (0.45..0.90) и x(t)/y(t)
+    # пересекаются, поэтому анимации нужно заново снять фоновые копии
+    # новых осей, иначе старый blit-кэш рисует графики поверх чужих осей.
+    fig.canvas.draw()
+    cache = getattr(ani, '_blit_cache', None)
+    if cache is not None:
+        cache.clear()
 
 mode_button.on_clicked(toggle_mode)
 
